@@ -6,7 +6,7 @@ from urllib.parse import urlparse,parse_qs
 L=threading.RLock(); hostkey=os.environ.get("HOST_KEY") or secrets.token_urlsafe(16)
 names=['HFT-фонд','Инвестиционный банк','Частные инвесторы']; stages=['Обычный рынок','Технологическая гонка','Экономическая новость','Flash Crash','Пакетный аукцион']; upgrades=[('Быстрый сервер',200,.8),('Прямой поток данных',350,.7),('Co-location',600,.4),('FPGA',800,.5)]
 def fresh():
- return dict(stage=0,signal=0,phase='ready',duration=15,count=6,event=None,news=[],event_mode="auto",next_news=2,used_events=[],paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
+ return dict(stage=0,signal=0,phase='ready',duration=15,count=3,event=None,news=[],event_mode="auto",next_news=2,used_events=[],paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
 S=fresh()
 def log(msg): S['log'].insert(0,msg); S['log']=S['log'][:30]
 # title, region/team, local price shock, volume multiplier, latency multiplier, funding cost, risk
@@ -60,7 +60,7 @@ def settle(entry):
 def tick():
  if S['phase']!='running':return
  now=time.monotonic(); eligible=sorted((x for x in S['arrivals'] if x[0]<=min(now,S['end'])),key=lambda x:x[0])
- if not S['settled'] and eligible and S['stage']!=4:settle(eligible[0])
+ if not S['settled'] and eligible and S['stage']!=4 and now>=S['start']+30:settle(eligible[0])
  if now>=S['end']:
   if not S['settled'] and eligible: settle(random.choice(eligible))
   if not S['settled']:log('Нет исполненных заявок')
@@ -77,7 +77,7 @@ threading.Thread(target=loop,daemon=True).start()
 def view(role):
  now=S['paused_at'] if S['phase']=='paused' else time.monotonic(); public=[{k:v for k,v in t.items() if k!='key'}|{'connected':bool(t['key']),'effectiveDelay':delay(i)} for i,t in enumerate(S['teams'])]; q=None
  if S['phase'] in ('running','paused') and (role==-1 or (role>=0 and now>=S['start']+delay(role)*.02)):q=S['quotes']
- return dict(event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
+ return dict(event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def out(self,obj,status=200):
@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
    if not target.startswith(('http://','https://')) or len(target)>512:return self.send_error(400)
    buf=io.BytesIO();qrcode.make(target).save(buf,format='PNG');self.send_response(200);self.send_header('Content-Type','image/png');self.end_headers();self.wfile.write(buf.getvalue())
   elif u.path=='/':
-   b=Path(__file__).with_name('index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.end_headers();self.wfile.write(b)
+   b=Path(__file__).with_name('index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b)
   else:self.send_error(404)
  def do_POST(self):
   try:
@@ -104,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
      i=int(d['team']);assert 0<=i<3 and not S['teams'][i]['key'],'Команда занята';key=secrets.token_urlsafe(16);S['teams'][i]['key']=key;return self.out({'key':key})
     if a=='start':
      assert r==-1 and S['phase'] in ('ready','break'),'Недоступно';
-     if S['phase']=='ready':S['duration']=15;S['count']=6;S['event_mode']=d.get('event_mode','auto');assert S['event_mode'] in ('auto','manual','mixed')
+     if S['phase']=='ready':S['duration']=15;S['count']=3;S['event_mode']=d.get('event_mode','auto');assert S['event_mode'] in ('auto','manual','mixed')
      else:S['stage']+=1
      S['phase']='running';S['signal']=0;signal(now)
     elif a=='event':
@@ -128,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
     elif a=='buy':
      assert r>=0 and S['phase'] in ('ready','running') and (S['phase']=='ready' or S['stage']==1);j=int(d['upgrade']);t=S['teams'][r];assert 0<=j<len(upgrades) and j not in t['owned'];n,c,m=upgrades[j];t['owned'].append(j);t['cost']+=c;t['delay']*=m;log(t['name']+' приобрёл '+n)
     elif a=='trade':
-     assert r>=0 and S['phase']=='running' and not S['settled'] and r not in S['sent'],'Заявка недоступна';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+delay(r)*.02,'Котировки ещё не получены';assert S['teams'][r]['blocked']<S['stage']*S['count']+S['signal'],'Команда временно вне рынка';assert d.get('direction') in ('AB','AC','BA','BC','CA','CB'),'Неизвестное направление';S['sent'].append(r);S['arrivals'].append((now+delay(r)*.02,r,d['direction']))
+     assert r>=0 and S['phase']=='running' and not S['settled'] and r not in S['sent'],'Заявка недоступна';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+delay(r)*.02,'Котировки ещё не получены';assert S['teams'][r]['blocked']<S['stage']*S['count']+S['signal'],'Команда временно вне рынка';assert d.get('direction') in ('AB','AC','BA','BC','CA','CB'),'Неизвестное направление';S['sent'].append(r);S['arrivals'].append((max(now,S['start']+30)+delay(r)*.02,r,d['direction']))
     else:raise ValueError('Неизвестная команда')
     self.out({'ok':True})
   except Exception as e:self.out({'error':str(e) or 'Действие недоступно'},400)
