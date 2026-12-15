@@ -75,19 +75,28 @@ def settle(entry):
  t['gross']+=p;t['wins']+=p>0;t['losses']+=p<0;t['last']=dict(p=p,reason=reason);log(f"{t['name']}: {p:+} $ · {reason}");S['history'].append([S['stage']+1,S['signal'],t['name'],p])
  for j,other in enumerate(S['teams']):
   if j!=i and j in S['sent'] and any(x[1]==j for x in S['arrivals']):other['last']=dict(p=0,reason='Объём получил другой участник')
+def can_advance():
+ if S['phase']!='running':return False
+ active=[i for i,t in enumerate(S['teams']) if t['key']]
+ if not active:return False
+ if event_round():return all(S['teams'][i]['decision'] is not None for i in active)
+ return S['settled'] or all(i in S['sent'] or S['teams'][i]['blocked']>=S['stage']*S['count']+S['signal'] for i in active)
+def advance(now):
+ if event_round() and not S['settled']:resolve_event()
+ if not S['settled']:
+  eligible=sorted((x for x in S['arrivals'] if x[0]<=S['end']),key=lambda x:x[0])
+  if eligible:settle(random.choice(eligible) if S['stage']==4 else eligible[0])
+  else:log('Нет исполненных заявок')
+ if S['signal']>=S['count']:
+  log('Этап завершён')
+  if S['stage']==4:S['phase']='finished'
+  else:S['stage']+=1;S['signal']=0;signal(now)
+ else:signal(now)
 def tick():
  if S['phase']!='running':return
  now=time.monotonic(); eligible=sorted((x for x in S['arrivals'] if x[0]<=min(now,S['end'])),key=lambda x:x[0])
  if not event_round() and not S['settled'] and eligible and S['stage']!=4 and now>=S['start']+30:settle(eligible[0])
- if now>=S['end']:
-  if event_round() and not S['settled']:resolve_event()
-  if not S['settled'] and eligible: settle(random.choice(eligible))
-  if not S['settled']:log('Нет исполненных заявок')
-  if S['signal']>=S['count']:
-   log('Этап завершён')
-   if S['stage']==4:S['phase']='finished'
-   else:S['stage']+=1;S['signal']=0;signal(S['end'])
-  else:signal(S['end'])
+ if now>=S['end']:advance(S['end'])
 def loop():
  while True:
   with L:tick()
@@ -96,7 +105,7 @@ threading.Thread(target=loop,daemon=True).start()
 def view(role):
  now=S['paused_at'] if S['phase']=='paused' else time.monotonic(); public=[{k:v for k,v in t.items() if k!='key'}|{'connected':bool(t['key']),'effectiveDelay':delay(i)} for i,t in enumerate(S['teams'])]; q=None
  if S['phase'] in ('running','paused') and (role==-1 or (role>=0 and now>=S['start']+delay(role)*.02)):q=S['quotes']
- return dict(event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
+ return dict(canAdvance=role==-1 and can_advance(),event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def out(self,obj,status=200):
@@ -131,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
     elif a=='decision':
      assert r>=0 and S['phase']=='running' and event_round() and not S['settled'],'Нет активного события';t=S['teams'][r];assert t['decision'] is None and d.get('event_id')==S['event']['id'],'Решение уже принято или новость устарела';choice=d.get('choice');assert choice in ('continue','reserve','hold');t['decision']=choice
      log(t['name']+' принял решение по событию')
+    elif a=='advance':
+     assert r==-1 and can_advance(),'Не все команды завершили сигнал';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';log('Ведущий досрочно завершил сигнал');advance(now)
     elif a=='pause':
      assert r==-1 and S['phase']=='running','Недоступно';S['paused_at']=now;S['phase']='paused';log('Ведущий приостановил торги')
     elif a=='resume':
