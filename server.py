@@ -6,7 +6,7 @@ from urllib.parse import urlparse,parse_qs
 L=threading.RLock(); hostkey=os.environ.get("HOST_KEY") or secrets.token_urlsafe(16)
 names=['HFT-фонд','Инвестиционный банк','Частные инвесторы']; stages=['Обычный рынок','Технологическая гонка','Экономическая новость','Flash Crash','Пакетный аукцион']; upgrades=[('Быстрый сервер',200,.8),('Прямой поток данных',350,.7),('Co-location',600,.4),('FPGA',800,.5)]
 def fresh():
- return dict(stage=0,signal=0,phase='ready',duration=15,count=3,event=None,news=[],event_mode="auto",next_news=2,pending_event=None,used_events=[],paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
+ return dict(stage=0,signal=0,phase='ready',duration=15,count=3,event=None,news=[],event_mode="auto",next_news=2,pending_event=None,used_events=[],paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,event_delta=0,event_rate=0,event_ticks=0,event_choice_at=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
 S=fresh()
 def log(msg): S['log'].insert(0,msg); S['log']=S['log'][:30]
 # title, region/team, local price shock, volume multiplier, latency multiplier, funding cost, risk
@@ -15,12 +15,12 @@ EVENTS=[
 MARKETS=['Нью-Йорк','Лондон','Франкфурт']
 def affected(i):return S['event'] is not None and S['event']['target'] in (-1,i)
 def delay(i):
- t=S['teams'][i];return t['delay']*(S['event']['latency'] if affected(i) and t['decision']!='reserve' else 1)
+ t=S['teams'][i];return t['delay']*(S['event']['latency'] if affected(i) and t['decision'] not in ('reserve','hedge','restructure') else 1)
 def activate(j):
  S['used_events'].append(j)
- title,target,shock,volume,latency,cost,risk=EVENTS[j];S['event']=dict(id=len(S['news'])+1,title=title,target=target,shock=shock,volume=volume,latency=latency,cost=cost,risk=risk,remaining=3,interactive=True)
+ title,target,shock,volume,latency,cost,risk=EVENTS[j];S['event']=dict(id=len(S['news'])+1,title=title,target=target,shock=shock,volume=volume,latency=latency,cost=cost,risk=risk,remaining=3,interactive=True,trend=(random.choice([-6,4]) if shock<0 else random.choice([2,5])))
  for i,t in enumerate(S['teams']):
-  t['decision']=None
+  t['decision']=None;t['event_delta']=0;t['event_rate']=0;t['event_ticks']=0;t['event_choice_at']=None;t['event_fee']=0
   if affected(i):t['cost']+=cost
  S['news'].insert(0,dict(S['event']));log('НОВОСТЬ: '+title)
 def signal(now):
@@ -47,19 +47,38 @@ def signal(now):
  S['quotes']=prices+[q,fee]; S['chart'].append([S['stage'],S['signal']]+prices); log('Новый сигнал '+str(S['signal']))
 def event_round():
  return bool(S['event'] and S['event']['interactive'])
-def resolve_event():
- e=S['event']
+def options(i):
+ e=S['event'];hit=affected(i);bad=e['shock']<0 or e['risk']>.15
+ if hit and bad:return [('restructure','Сократить позиции и расходы','Разовый расход $90; снижает скорость потерь на 80%.'),('reserve','Подключить резерв и хеджирование','Расход $150; снижает потери на 90%, задержку и риск следующих сделок.'),('double','Увеличить позиции в кризис','Без начальных затрат; ускоряет потери в 1,8 раза.' )]
+ if hit:return [('expand','Расширить операции','Расход $80; повышенный доход при благоприятном рынке.'),('reserve','Инвестировать в устойчивость','Расход $150; умеренный доход и защита следующих сделок.'),('hold','Сохранить текущие позиции','Без дополнительных расходов; умеренный доход.')]
+ return [('invest','Вложиться в рынок пострадавшей страны','Доход при восстановлении, убыток при продолжении спада.'),('hedge','Вложиться с защитой','Расход $70; меньший доход и меньший риск.'),('hold','Не инвестировать','Нет дополнительного дохода или убытка от инвестиции.')]
+def base_rate(i):
+ e=S['event'];return (-max(2,abs(e['shock'])*2) if e['shock']<0 or e['risk']>.15 else max(1,e['shock']*2)) if affected(i) else 0
+def rate(i):
+ t=S['teams'][i];e=S['event'];c=t['decision'];b=base_rate(i)
+ if affected(i):
+  return b*{'restructure':.2,'reserve':.1 if b<0 else .7,'double':1.8,'expand':2,'hold':1}.get(c,1)
+ if c in ('invest','hedge'):
+  # The same market trajectory applies to both foreign teams.
+  trend=e['trend'];return trend*(.35 if c=='hedge' else 1)
+ return 0
+def accrue(now):
+ if not event_round() or S['settled']:return
+ elapsed=max(0,min(60,int(min(now,S['end'])-S['start'])))
  for i,t in enumerate(S['teams']):
-  choice=t['decision'] or 'hold';t['decision']=choice
-  hit=affected(i);risk=e['risk'] if hit else e['risk']*.5
-  if choice=='reserve':
-   t['cost']+=150;p=0;reason='Резерв: −$150 расходов; ниже задержка и риск на следующих сигналах' if hit else 'Защита: −$150 расходов'
-  elif choice=='continue':
-   p=-350 if random.random()<risk else 180;reason='Рискованная стратегия: '+('убыток от шока' if p<0 else 'доход от рыночной возможности')
-  else:
-   p=0;reason='Сохранение капитала: без дополнительного дохода или убытка'
-  t['gross']+=p;t['last']=dict(p=p-(150 if choice=='reserve' else 0),reason=reason);t['wins']+=p>0;t['losses']+=p<0
-  S['history'].append([S['stage']+1,S['signal'],t['name'],t['last']['p']]);log(t['name']+': '+reason+' · '+str(t['last']['p'])+' $')
+  n=elapsed-t['event_ticks'];r=rate(i);t['event_rate']=r
+  if n>0:
+   delta=round(r*n,2);t['gross']=round(t['gross']+delta,2);t['event_delta']=round(t['event_delta']+delta,2);t['event_ticks']=elapsed
+  # Show live rate even before first tick.
+def resolve_event(now):
+ # Early completion settles the remaining simulated minute at the chosen rate.
+ accrue(S['end']);e=S['event']
+ for i,t in enumerate(S['teams']):
+  if t['decision'] is None:t['decision']='hold'
+  p=round(t['event_delta']-t.get('event_fee',0),2)
+  reason='Итог события: '+e['title']+'; изменение результата с учётом стратегии'
+  t['last']=dict(p=p,reason=reason);t['wins']+=p>0;t['losses']+=p<0
+  S['history'].append([S['stage']+1,S['signal'],t['name'],p]);log(t['name']+': '+reason+' · '+str(p)+' $')
  S['settled']=True
 
 def settle(entry):
@@ -71,7 +90,7 @@ def settle(entry):
  if S['stage']==3 and S['signal']%3==2 and not wrong:
   p=-round(q*.18+f);reason='Проскальзывание в условиях кризиса'
  t=S['teams'][i]
- if S['event'] and random.random()<S['event']['risk']*(1 if affected(i) else .5)*(.25 if t['decision']=='reserve' else 1):p-=round(q*.08);reason+=' · дополнительное проскальзывание из-за новости'
+ if S['event'] and random.random()<S['event']['risk']*(1 if affected(i) else .5)*({'reserve':.25,'restructure':.5,'hedge':.5,'double':1.8,'expand':1.2}.get(t['decision'],1)):p-=round(q*.08);reason+=' · дополнительное проскальзывание из-за новости'
  t['gross']+=p;t['wins']+=p>0;t['losses']+=p<0;t['last']=dict(p=p,reason=reason);log(f"{t['name']}: {p:+} $ · {reason}");S['history'].append([S['stage']+1,S['signal'],t['name'],p])
  for j,other in enumerate(S['teams']):
   if j!=i and j in S['sent'] and any(x[1]==j for x in S['arrivals']):other['last']=dict(p=0,reason='Объём получил другой участник')
@@ -82,7 +101,7 @@ def can_advance():
  if event_round():return all(S['teams'][i]['decision'] is not None for i in active)
  return S['settled'] or all(i in S['sent'] or S['teams'][i]['blocked']>=S['stage']*S['count']+S['signal'] for i in active)
 def advance(now):
- if event_round() and not S['settled']:resolve_event()
+ if event_round() and not S['settled']:resolve_event(now)
  if not S['settled']:
   eligible=sorted((x for x in S['arrivals'] if x[0]<=S['end']),key=lambda x:x[0])
   if eligible:settle(random.choice(eligible) if S['stage']==4 else eligible[0])
@@ -94,7 +113,7 @@ def advance(now):
  else:signal(now)
 def tick():
  if S['phase']!='running':return
- now=time.monotonic(); eligible=sorted((x for x in S['arrivals'] if x[0]<=min(now,S['end'])),key=lambda x:x[0])
+ now=time.monotonic(); accrue(now); eligible=sorted((x for x in S['arrivals'] if x[0]<=min(now,S['end'])),key=lambda x:x[0])
  if not event_round() and not S['settled'] and eligible and S['stage']!=4 and now>=S['start']+30:settle(eligible[0])
  if now>=S['end']:advance(S['end'])
 def loop():
@@ -105,7 +124,7 @@ threading.Thread(target=loop,daemon=True).start()
 def view(role):
  now=S['paused_at'] if S['phase']=='paused' else time.monotonic(); public=[{k:v for k,v in t.items() if k!='key'}|{'connected':bool(t['key']),'effectiveDelay':delay(i)} for i,t in enumerate(S['teams'])]; q=None
  if S['phase'] in ('running','paused') and (role==-1 or (role>=0 and now>=S['start']+delay(role)*.02)):q=S['quotes']
- return dict(canAdvance=role==-1 and can_advance(),event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
+ return dict(eventOptions=options(role) if role>=0 and event_round() else [],canAdvance=role==-1 and can_advance(),event=S['event'],news=S['news'],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for x in S['chart'] if x[0]==S['stage'] and (x[1]<S['signal'] or q is not None)] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def out(self,obj,status=200):
@@ -138,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
     elif a=='event':
      assert r==-1 and S['phase']=='running' and S['event_mode']!='auto' and not S['event'] and S['stage']*S['count']+S['signal']>=1,'Событие уже действует или ручной запуск отключён';j=int(d['event']);assert 0<=j<len(EVENTS);assert S['pending_event'] is None,'Новость уже запланирована';assert S['stage']*S['count']+S['signal']<15,'Последний сигнал';S['pending_event']=j;log('Событие запланировано на следующий сигнал')
     elif a=='decision':
-     assert r>=0 and S['phase']=='running' and event_round() and not S['settled'],'Нет активного события';t=S['teams'][r];assert t['decision'] is None and d.get('event_id')==S['event']['id'],'Решение уже принято или новость устарела';choice=d.get('choice');assert choice in ('continue','reserve','hold');t['decision']=choice
+     assert r>=0 and S['phase']=='running' and event_round() and not S['settled'],'Нет активного события';t=S['teams'][r];assert t['decision'] is None and d.get('event_id')==S['event']['id'],'Решение уже принято или новость устарела';choice=d.get('choice');assert choice in [o[0] for o in options(r)],'Недоступная стратегия';accrue(now);t['decision']=choice;t['event_fee']={'reserve':150,'restructure':90,'expand':80,'hedge':70}.get(choice,0);t['cost']+=t['event_fee'];t['event_rate']=rate(r)
      log(t['name']+' принял решение по событию')
     elif a=='advance':
      assert r==-1 and can_advance(),'Не все команды завершили сигнал';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';log('Ведущий досрочно завершил сигнал');advance(now)
