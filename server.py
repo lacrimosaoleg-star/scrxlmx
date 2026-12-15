@@ -61,27 +61,27 @@ def signal(now):
  S['market_path']=[]; S['market_step']=-1
  current=prices[:]; volume=q; commission=fee; risk=initial_risk
  trend=(-abs(e['trend']) if e['shock']<0 else e['trend']) if e else 0
- for k in range(6):
+ for k in range(12):
   if k:
    if event_round():
     if e['shock']<0:
-     trend=-abs(trend or 4) if k<3 else (abs(e['trend']) if e['trend']>0 else -abs(e['trend']))
+     trend=-abs(trend or 4) if k<6 else (abs(e['trend']) if e['trend']>0 else -abs(e['trend']))
     else:trend=max(1,e['trend']+random.choice([-1,0,1]))
-    drift=trend*.012; targets=range(3) if e['target']==-1 else [[1,0,2][e['target']]]
+    drift=trend*.006; targets=range(3) if e['target']==-1 else [[1,0,2][e['target']]]
     current=[round(max(1,v+(drift if j in targets else drift*.2)+random.uniform(-.02,.02)),2) for j,v in enumerate(current)]
-    risk=max(.02,min(.65,risk+(.05 if trend<0 else -.035)+random.uniform(-.015,.015)))
+    risk=max(.02,min(.65,risk+(.025 if trend<0 else -.0175)+random.uniform(-.0075,.0075)))
    else:
     drift=random.uniform(-.035,.035);current=[round(max(1,v+drift+random.uniform(-.035,.035)),2) for v in current]
-    risk=max(.02,min(.65,risk+random.uniform(-.035,.035)))
+    risk=max(.02,min(.65,risk+random.uniform(-.025,.025)))
    volume=max(200,round(q*(1-(risk-initial_risk)*.9+random.uniform(-.12,.12))/100)*100)
    commission=max(20,round(fee*(1+(risk-initial_risk)*.9+random.uniform(-.06,.06))))
   S['market_path'].append(dict(quotes=current[:]+[volume,commission],risk=round(risk,3),trend=trend))
  update_market(now);log('Новый сигнал '+str(S['signal']))
 def market_at(now):
- return S['market_path'][max(0,min(5,int((now-S['start'])//10))) ]
+ return S['market_path'][max(0,min(11,int((now-S['start'])//5))) ]
 def update_market(now):
  if not S['market_path']:return
- k=max(0,min(5,int((now-S['start'])//10)))
+ k=max(0,min(11,int((now-S['start'])//5)))
  for j in range(S['market_step']+1,k+1):
   S['chart'].append([S['stage'],S['signal']]+S['market_path'][j]['quotes'][:3])
  S['market_step']=k;S['quotes']=market_at(now)['quotes']
@@ -145,7 +145,7 @@ def can_advance():
  if not active:return False
  if investment_round():return all(i in S['sent'] for i in active)
  if event_round():return all(S['teams'][i]['decision'] is not None for i in active)
- return time.monotonic()>=S['start']+30 and (S['settled'] or all(i in S['sent'] or S['teams'][i]['blocked']>=S['stage']*S['count']+S['signal'] for i in active))
+ return time.monotonic()>=S['start']+15 and (S['settled'] or all(i in S['sent'] or S['teams'][i]['blocked']>=S['stage']*S['count']+S['signal'] for i in active))
 def record_result():
  g=S['stage']*S['count']+S['signal']
  if S['results'] and S['results'][-1]['signal']==g:return
@@ -181,12 +181,13 @@ def advance(now):
  if S['signal']>=S['count']:
   log('Этап завершён')
   if S['stage']==4:S['phase']='finished'
-  else:S['stage']+=1;S['signal']=0;signal(now)
+  else:
+   S['phase']='break';S['event']=None;S['market_path']=[];S['quotes']=None;log('Перерыв: ведущий объясняет следующий этап')
  else:signal(now)
 def tick():
  if S['phase']!='running':return
  now=time.monotonic(); update_market(now); accrue(now); eligible=sorted((x for x in S['arrivals'] if x[0]<=min(now,S['end'])),key=lambda x:x[0])
- if not event_round() and not S['settled'] and eligible and S['stage']!=4 and now>=S['start']+30:settle(eligible[0])
+ if not event_round() and not S['settled'] and eligible and S['stage']!=4 and now>=S['start']+15:settle(eligible[0])
  if now>=S['end']:advance(S['end'])
 def loop():
  while True:
@@ -198,7 +199,7 @@ def view(role):
  if not investment_round() and S['phase'] in ('running','paused') and (role==-1 or (role>=0 and now>=S['start']+delay(role)*.02)):q=market_at(now-(delay(role)*.02 if role>=0 else 0))['quotes']
  m=market_at(now-(delay(role)*.02 if role>=0 else 0)) if q is not None else None
  public_event={k:v for k,v in S['event'].items() if k!='trend'} if S['event'] else None
- return dict(investment=investment_round(),marketRisk=round((trade_risk(role,m) if role>=0 else m['risk'])*100,1) if m else None,marketStep=max(0,min(5,int((now-S['start']-(delay(role)*.02 if role>=0 else 0))//10))) if m else None,eventTrend=('Восстановление' if m['trend']>0 else 'Дальнейший спад') if m and event_round() else None,eventRisk=round(m['risk']*100,1) if m and event_round() else None,results=S['results'] if S['phase']=='finished' and role>=-1 else [],eventOptions=options(role) if role>=0 and event_round() else [],canAdvance=role==-1 and can_advance(),event=public_event,news=[{k:v for k,v in e.items() if k!='trend'} for e in S['news']],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for idx,x in enumerate(S['chart']) if x[0]==S['stage'] and (x[1]<S['signal'] or (q is not None and (role==-1 or sum(1 for y in S['chart'][:idx+1] if y[0]==S['stage'] and y[1]==S['signal'])<=max(0,min(5,int((now-S['start']-delay(role)*.02)//10)))+1)))] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+30-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
+ return dict(nextStage=stages[S['stage']+1] if S['phase']=='break' else None,investment=investment_round(),marketRisk=round((trade_risk(role,m) if role>=0 else m['risk'])*100,1) if m else None,marketStep=max(0,min(11,int((now-S['start']-(delay(role)*.02 if role>=0 else 0))//5))) if m else None,eventTrend=('Восстановление' if m['trend']>0 else 'Дальнейший спад') if m and event_round() else None,eventRisk=round(m['risk']*100,1) if m and event_round() else None,results=S['results'] if S['phase']=='finished' and role>=-1 else [],eventOptions=options(role) if role>=0 and event_round() else [],canAdvance=role==-1 and can_advance(),event=public_event,news=[{k:v for k,v in e.items() if k!='trend'} for e in S['news']],events=[e[0] for e in EVENTS] if role==-1 else [],event_mode=S['event_mode'],chart=[x for idx,x in enumerate(S['chart']) if x[0]==S['stage'] and (x[1]<S['signal'] or (q is not None and (role==-1 or sum(1 for y in S['chart'][:idx+1] if y[0]==S['stage'] and y[1]==S['signal'])<=max(0,min(11,int((now-S['start']-delay(role)*.02)//5)))+1)))] if role!=-2 else [],stage=S['stage'],stageName=stages[S['stage']],signal=S['signal'],count=S['count'],phase=S['phase'],teams=public,quotes=q,left=max(0,S['end']-now) if S['phase'] in ('running','paused') else 0,discussion=max(0,S['start']+15-now) if S['phase'] in ('running','paused') else 0,settled=S['settled'],sent=role in S['sent'],log=S['log'] if role==-1 else [],role=role,duration=S['duration'],upgrades=upgrades,history=S['history'] if role==-1 else ([x for x in S['history'] if x[2]==names[role]][-10:] if role>=0 else []))
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def out(self,obj,status=200):
@@ -240,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
     elif a=='resume':
      assert r==-1 and S['phase']=='paused','Недоступно';delta=now-S['paused_at'];S['start']+=delta;S['end']+=delta;S['arrivals']=[(at+delta,i,direction) for at,i,direction in S['arrivals']];S['phase']='running';log('Торги продолжены')
     elif a=='skip':
-     assert r>=0 and S['phase']=='running' and not investment_round() and not event_round() and not S['settled'] and r not in S['sent'],'Недоступно';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+max(30,delay(r)*.02),'Сначала обсудите решение (30 секунд)';S['sent'].append(r);S['teams'][r]['last']=dict(p=0,reason='Вы пропустили сделку')
+     assert r>=0 and S['phase']=='running' and not investment_round() and not event_round() and not S['settled'] and r not in S['sent'],'Недоступно';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+max(15,delay(r)*.02),'Сначала обсудите решение (15 секунд)';S['sent'].append(r);S['teams'][r]['last']=dict(p=0,reason='Вы пропустили сделку')
     elif a=='reset':
      assert r==-1;keys=[t['key'] for t in S['teams']];S.update(fresh());
      for t,k in zip(S['teams'],keys):t['key']=k
@@ -251,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
     elif a=='investment_done':
      assert r>=0 and S['phase']=='running' and investment_round() and r not in S['sent'],'Недоступно';assert S['teams'][r]['owned'],'Купите хотя бы одно оборудование';S['sent'].append(r);log(S['teams'][r]['name']+' завершил инвестиции')
     elif a=='trade':
-     assert r>=0 and S['phase']=='running' and not investment_round() and not event_round() and not S['settled'] and r not in S['sent'],'Заявка недоступна';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+delay(r)*.02,'Котировки ещё не получены';assert S['teams'][r]['blocked']<S['stage']*S['count']+S['signal'],'Команда временно вне рынка';assert now>=S['start']+30,'Сначала обсудите решение (30 секунд)';assert d.get('direction') in ('AB','AC','BA','BC','CA','CB'),'Неизвестное направление';S['sent'].append(r);S['arrivals'].append((max(now,S['start']+30)+delay(r)*.02,r,d['direction']))
+     assert r>=0 and S['phase']=='running' and not investment_round() and not event_round() and not S['settled'] and r not in S['sent'],'Заявка недоступна';assert d.get('stage')==S['stage'] and d.get('signal')==S['signal'],'Сигнал устарел';assert now>=S['start']+delay(r)*.02,'Котировки ещё не получены';assert S['teams'][r]['blocked']<S['stage']*S['count']+S['signal'],'Команда временно вне рынка';assert now>=S['start']+15,'Сначала обсудите решение (15 секунд)';assert d.get('direction') in ('AB','AC','BA','BC','CA','CB'),'Неизвестное направление';S['sent'].append(r);S['arrivals'].append((max(now,S['start']+15)+delay(r)*.02,r,d['direction']))
     else:raise ValueError('Неизвестная команда')
     self.out({'ok':True})
   except Exception as e:self.out({'error':str(e) or 'Действие недоступно'},400)
