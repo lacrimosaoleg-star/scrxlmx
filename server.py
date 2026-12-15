@@ -6,7 +6,7 @@ from urllib.parse import urlparse,parse_qs
 L=threading.RLock(); hostkey=os.environ.get("HOST_KEY") or secrets.token_urlsafe(16)
 names=['HFT-фонд','Инвестиционный банк','Частные инвесторы']; stages=['Обычный рынок','Технологическая гонка','Экономическая новость','Flash Crash','Пакетный аукцион']; upgrades=[('Быстрый сервер',200,.8),('Прямой поток данных',350,.7),('Co-location',600,.4),('FPGA',800,.5)]
 def fresh():
- return dict(stage=0,signal=0,phase='ready',duration=15,count=6,event=None,news=[],event_mode="mixed",paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
+ return dict(stage=0,signal=0,phase='ready',duration=15,count=6,event=None,news=[],event_mode="auto",next_news=2,used_events=[],paused_at=0,teams=[dict(name=n,delay=d,cost=c,region=["Великобритания","США","Германия"][names.index(n)],decision=None,blocked=0,gross=0,wins=0,losses=0,owned=[],key=None,last=None) for n,d,c in zip(names,[1,15,100],[500,150,0])],log=[],quotes=None,start=0,end=0,arrivals=[],sent=[],settled=False,history=[],chart=[])
 S=fresh()
 def log(msg): S['log'].insert(0,msg); S['log']=S['log'][:30]
 # title, region/team, local price shock, volume multiplier, latency multiplier, funding cost, risk
@@ -17,6 +17,7 @@ def affected(i):return S['event'] is not None and S['event']['target'] in (-1,i)
 def delay(i):
  t=S['teams'][i];return t['delay']*(S['event']['latency'] if affected(i) and t['decision']!='reserve' else 1)
 def activate(j):
+ S['used_events'].append(j)
  title,target,shock,volume,latency,cost,risk=EVENTS[j];S['event']=dict(id=len(S['news'])+1,title=title,target=target,shock=shock,volume=volume,latency=latency,cost=cost,risk=risk,remaining=3)
  for i,t in enumerate(S['teams']):
   t['decision']=None
@@ -27,8 +28,11 @@ def signal(now):
  if S['event']:
   S['event']['remaining']-=1
   if S['event']['remaining']<=0:S['event']=None
- if S['event_mode']!='manual' and S['event'] is None and (S['signal']==2 or (S['stage']==2 and S['signal']==0)):
-  target=[0,1,2,-1,-1][S['stage']];activate(random.choice([j for j,e in enumerate(EVENTS) if e[1]==target]))
+ global_signal=S['stage']*S['count']+S['signal']+1
+ if S['event_mode']!='manual' and S['event'] is None and global_signal>=S['next_news']:
+  pool=[j for j in range(len(EVENTS)) if j not in S['used_events']] or list(range(len(EVENTS)))
+  activate(random.choice(pool))
+  S['next_news']=global_signal+random.randint(3,5)
  S['signal']+=1; S['start']=now; S['end']=now+S['duration']*60/5/S['count']; S['sent']=[]; S['arrivals']=[]; S['settled']=False
  for t in S['teams']:t['last']=None
  a=round(random.uniform(98,102),2); diff=random.choice([.05,-.08,.01,.09,.04] if S['stage']!=2 else [.15,-.12,.22,.01]); q=random.choice([5000,10000,15000]); 
@@ -100,11 +104,11 @@ class Handler(BaseHTTPRequestHandler):
      i=int(d['team']);assert 0<=i<3 and not S['teams'][i]['key'],'Команда занята';key=secrets.token_urlsafe(16);S['teams'][i]['key']=key;return self.out({'key':key})
     if a=='start':
      assert r==-1 and S['phase'] in ('ready','break'),'Недоступно';
-     if S['phase']=='ready':S['duration']=15;S['count']=6;S['event_mode']=d.get('event_mode','mixed');assert S['event_mode'] in ('auto','manual','mixed')
+     if S['phase']=='ready':S['duration']=15;S['count']=6;S['event_mode']=d.get('event_mode','auto');assert S['event_mode'] in ('auto','manual','mixed')
      else:S['stage']+=1
      S['phase']='running';S['signal']=0;signal(now)
     elif a=='event':
-     assert r==-1 and S['phase']=='running' and S['event_mode']!='auto' and not S['event'],'Событие уже действует или ручной запуск отключён';j=int(d['event']);assert 0<=j<len(EVENTS);activate(j);log('Рыночные параметры изменятся со следующего сигнала')
+     assert r==-1 and S['phase']=='running' and S['event_mode']!='auto' and not S['event'] and S['stage']*S['count']+S['signal']>=2,'Событие уже действует или ручной запуск отключён';j=int(d['event']);assert 0<=j<len(EVENTS);activate(j);log('Рыночные параметры изменятся со следующего сигнала')
     elif a=='decision':
      assert r>=0 and S['phase']=='running' and affected(r),'Нет активного события';t=S['teams'][r];assert t['decision'] is None and d.get('event_id')==S['event']['id'],'Решение уже принято или новость устарела';choice=d.get('choice');assert choice in ('continue','reserve','withdraw');t['decision']=choice
      if choice=='reserve':t['cost']+=150
